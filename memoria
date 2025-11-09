@@ -1,0 +1,333 @@
+#!/usr/bin/python3
+
+from socket import *
+import threading, struct, time, random,os
+from moduloFase2 import *
+
+
+servidorGinkana = 'atclab.esi.uclm.es'
+
+#---FUNCIONES-----
+def mensajeInicio(numEtapa):
+	
+    print ("___________________________________________________________________________")
+    print ("|                                                                          |")
+    print ("|                              COMIENZO ETAPA "+str(numEtapa)+"                            |")
+    print ("|__________________________________________________________________________|")
+   
+
+"""-----------------------------------ETAPA 0 ----------------------------------------------
+El primer paso de la Ginkana simplemente consiste en conectarnos con el servidor de la Ginkana.
+Como en el enunciado habla de "conexion" hemos utilizado un socket TCP. """
+def etapa0():
+	socket0=socket(AF_INET,SOCK_STREAM)
+	socket0.connect((servidorGinkana,2000))
+	resp0=socket0.recv(2048).decode()
+	return resp0
+
+"""--------------------------------------ETAPA 1  ---------------------------------------------
+Crear un servidor UDP en nuestro ordenador. Para enviar la petición en la que indico el puerto del servidor
+local al servidor de la Ginkana utilizo un hilo porque un servidor nunca debe comenzar la comunicación.
+"""
+def notificacionEtapa1(identificador,puerto):
+	socketCliente=socket(AF_INET,SOCK_DGRAM)
+
+	msg=(identificador+' '+str(puerto))
+	time.sleep(1) #Pausamos la ejecucion del hilo 5 segundos
+	socketCliente.sendto(msg.encode(),(servidorGinkana,2000))
+	print("Notificación " +msg+" enviada al servidor de la Ginkana")
+	socketCliente.close()
+
+
+def ServidorEtapa1(identificador):
+
+	puerto=8000	#Puerto elegido por nosotros
+	socketServidor=socket(AF_INET,SOCK_DGRAM)
+	socketServidor.bind(('',puerto)) 
+	#El hilo esperará 1 segundo para asegurarse de que el servidor ya se encuentra a la escucha
+	notificacion=threading.Thread(target=notificacionEtapa1,args=(identificador,puerto))
+	notificacion.start()
+	print("Servidor local esperando recibir instrucciones")
+	resp1,cliente=socketServidor.recvfrom(1024)
+	socketServidor.close()
+	return resp1.decode()
+
+
+"""--------------------------------------ETAPA 2 ---------------------------------------------
+Para calcular las operaciones aritméticas utilizo el modulo 'móduloFase2' en el que he puesto una serie de 
+funciones sacadas de la página 'http://interactivepython.org'. En el archivo moduloFase2.py se incluye más información.
+"""
+
+def etapa2(puertoEtapa2):
+	socket2=socket(AF_INET, SOCK_STREAM)
+	socket2.connect((servidorGinkana,puertoEtapa2))
+	print("Conexión con el servidor de la Ginkana establecida con éxito")
+
+	while 1:
+
+		expresion=socket2.recv(1024).decode()
+		
+		if(esExpresionAritmetica(expresion)):
+			while(not verificarSimbolos(expresion)):
+				expresion+=socket2.recv(1024).decode()
+
+			print("Expresion recibida: "+expresion)
+			res=resolverOperacion(expresion)
+			print("Resultado: "+str(res))
+			socket2.send(("("+str(res)+")").encode())
+		else:
+			break
+	socket2.close()
+	return expresion #Retorna las instrucciones de la siguiente fase
+
+def resolverOperacion(expresion):
+
+	#1º. Poner un espacio despues de cada elemento de la expresión y sustituir los corchetes y llaves 
+	# por parentesis para poder utilizar la función 'infija_a_sufija' del modulo 'moduloFase2'.
+	#Hay que tener en cuenta que hay números de más de una cifra en los que no hay que poner espacio entre ellos.
+	i=0
+	expresionNueva=""
+	while(i<(len(expresion))):
+
+		#Sustituimos los paréntesis:
+		if (expresion[i]=='[' or expresion[i]=='{'):
+			expresionNueva=expresionNueva+'('
+		elif (expresion[i]==']' or expresion[i]=='}'):
+			expresionNueva=expresionNueva+')'
+		else:
+			expresionNueva=expresionNueva+expresion[i]
+
+		if (i!=len(expresion)):
+
+			if not(expresion[i].isdigit() and expresion[i+1].isdigit()): 
+			#Si no es el ultimo caracter, es un número y el siguiente también es un numero, no añadimos espacio
+				expresionNueva+=' ' 
+		i+=1
+	#2º. Convertimos la expresion infija en forma sufija
+	sufija=infija_a_sufija(expresionNueva)
+
+	#3º. Resolvemos la expresion en forma sufija
+	return evaluacionNotacionSufija(sufija)
+	
+
+def esExpresionAritmetica(expresion):
+	#Si el primer caracter es un parentesis de apertura, se trata de una expresion aritmetica
+	# y no de un mensaje de error
+	vale=False
+	if(expresion[0] in "[({"): #Si no empieza por un número o un parentesis, es un mensaje de error
+		vale=True
+
+	return vale
+
+
+
+"""--------------------------------------ETAPA 3 ---------------------------------------------
+En esta etapa tenemos que descarganos un recurso alojado en el puerto 5000 del servidor de la Ginkana 
+utilando el protocolo HTTP.
+He consultado la siguiente página para conocer el formato de un mensaje de petición HTTP.
+https://es.ccm.net/contents/264-el-protocolo-http
+"""
+
+def etapa3(recurso):
+	cliente=socket(AF_INET,SOCK_STREAM)
+	cliente.connect((servidorGinkana,5000))
+	cliente.send(("GET /"+recurso+ " HTTP/1.1\n\n").encode())
+
+	print("Mensaje GET HTTP enviado correctamente")
+
+	resp1=cliente.recv(1024).decode()
+	codigoHTTP=resp1.split()
+	if(codigoHTTP[2]=='OK'):
+		print("Mensaje de respuesta HTTP recibido correctamente")
+		#Recibimos las instrucciones de la siguiente fase
+		inst4=resp1+cliente.recv(2048).decode()
+
+	else:
+		print("ERROR")
+		os._exit()#Se cierra el programa
+
+	cliente.close()
+
+	return inst4
+
+
+"""--------------------------------------ETAPA 4 ---------------------------------------------
+Tenemos que enviar un paquete ICMP Echo Reply y en la respuesta obtenemos las instrucciones de la siguiente fase.
+He utilizado wireshark y consultado en Internet cual es el formato de un paquete de este tipo. Para
+empaquetarlo, utilizamos el modulo struct.
+
+"""
+def cksum(data):
+## Copyright (C) 2009, 2014  David Villa Alises
+
+    def sum16(data):
+        #"sum all the the 16-bit words in data"
+        if len(data) % 2:
+            data += bytes('\0',"ascii")
+
+        return sum(struct.unpack("!%sH" % (len(data) // 2), data))
+
+    retval = sum16(data)                       # sum
+    retval = sum16(struct.pack('!L', retval))  # one's complement sum
+    retval = (retval & 0xFFFF) ^ 0xFFFF        # one's complement
+    return retval
+
+def etapa4(codigo):
+
+	paqueteICMP=construirPaqueteICMP(codigo)
+	
+	socketICMP = socket(AF_INET, SOCK_RAW, IPPROTO_ICMP)
+	socketICMP.sendto(paqueteICMP, (gethostbyname(servidorGinkana), 5000))
+	print("Ping enviado correctamente. Esperando respuesta")
+
+	#Como vemos en wireshark, se reciben dos mensajes de respuesta
+	#El primero no se usa.
+	respuesta1 = socketICMP.recv (512)
+	print("Primer ICPM Echo Reply recibido")
+	#Al segundo tenemos que quitarla la cabera IP (40Bytes)
+	respuesta2= socketICMP.recv (2048)
+	print("Segundo ICPM Echo Reply recibido")
+	payloadRespuesta=respuesta2[28:].decode()
+
+	socketICMP.close()
+	return payloadRespuesta
+
+
+def construirPaqueteICMP(codigo):
+	#1º Construimos la cabecera del paquete con un 0 en el cheksum.
+	"""La cabecera está formada por: (http://redesdecomputadores.umh.es/red/icmp/#eco)
+		-Tipo y código (1 byte cada uno). Deben ser 0. 
+		-Checksum (2 Bytes)
+		-Identificador (2 bytes). Se utiliza como referencia para emparejar ecos y respuestas
+		-Numero de secuencia. Numero aleatorio de 2 bytes
+
+
+	"""
+	cabecera=struct.pack("!BBHHH",8,0,0,1234,0)
+	payload=(str(time.clock()) + " "+ str(codigo))
+	print("Payload del ICMP ECHO Reply a enviar: "+payload)
+	payload=payload.encode()
+
+	#2º Calculamos el checksum de ese paquete
+	checksum=cksum(cabecera+payload)
+
+	#3º Añadimos el checksum
+	cabecera=struct.pack("!BBHHH",8,0,checksum,1234,0)
+
+	#4º Formamos el paquete Echo ICMP
+	paqueteICMP=cabecera+payload
+
+
+	return paqueteICMP
+
+"""--------------------------------------ETAPA 5 ---------------------------------------------
+Tenemos que diseñar un servidor Proxy. Primero he buscado en Internet como funciona exactamente un servidor de este tipo,
+http://fp.uoc.edu/blog/servidor-proxy-informatica/
+
+Lo que hago para resolver esta etapa es lo siguiente:
+Se necesitan dos dos sockets, uno para el servidor PRoxy y otro en el que se reciben mensajes del servidor de la Ginkana
+cuando se produce un error o se terminan todas las peticiones.
+En la funcion etapa5 creamos este ultimo socket y utilizamos un hilo para iniciar la funcion servidorPROxy, que es un 
+servidor concurrente. POr ello, cada vez que recibe una petición, crea otro hilo que atiende a dicha peticion.
+"""
+def reedirigirPeticion(socketPeticion, cliente, numPeticiones):
+	print("Cliente número " +str(numPeticiones) +" conectado "+str(cliente))
+
+	paginaSolicitada=socketPeticion.recv(1024)
+	print("Petición del cliente "+str(numPeticiones)+" recibida")
+	#Nos conectamos con el host que contiene la pagina y nos la descargamos
+	socketHTTP=socket(AF_INET,SOCK_STREAM)
+	socketHTTP.connect(("www.ietf.org",80))
+	socketHTTP.send(paginaSolicitada)
+	print("Pagina web del cliente "+str(numPeticiones)+" descargada")
+
+	paginaDescargada=""
+	while 1: #Bucle para recibir toda la pgina completa
+		resp=socketHTTP.recv(1024).decode()
+		if resp=="":
+			break
+		else :
+			paginaDescargada+=resp
+
+	#Enviamos la pagina descargada
+	socketPeticion.sendall(paginaDescargada.encode())
+	print("Cliente " +str(numPeticiones)+" servido")
+	
+
+
+def servidorProxy(puerto):
+	
+	numPeticiones=0
+	hilos=[]
+
+	proxy=socket(AF_INET, SOCK_STREAM)
+	proxy.bind(('',puerto))
+	proxy.listen(10)
+
+	print("Servidor proxy funcionando")
+	
+	while 1:
+		socketHijo,cliente=proxy.accept()
+		numPeticiones+=1
+		hiloReedirigirPeticion = threading.Thread(target=reedirigirPeticion, args=(socketHijo,cliente,numPeticiones))
+		hiloReedirigirPeticion.start()
+
+
+def etapa5(identificador):
+
+	puertoProxy=random.randrange(7000,9000) #Lo generamos aleatoriamente para que no haya interferencias en diferentes ejecuciones del programa
+	servidor = threading.Thread(target=servidorProxy, args=(puertoProxy,))
+	servidor.start()
+	socketCliente=socket(AF_INET,SOCK_STREAM)
+	socketCliente.connect((servidorGinkana,9000))
+	socketCliente.send((str(identificador)+' '+str(puertoProxy)).encode())
+	print("Notificación enviada al servidor de la Ginkana")
+	resp=socketCliente.recv(1024)
+	print("Respuesta del servidor de la Ginkana: "+resp.decode())
+
+#----- main  -----
+
+#---Etapa0
+mensajeInicio(0)
+inst1=etapa0()
+print("Etapa 0 finalizada. Instrucciones de la siguiete etapa:\n")
+print(inst1)
+
+#---Etapa1
+mensajeInicio(1)
+codigoFase1=(inst1.split())[0]
+inst2=ServidorEtapa1(codigoFase1)
+print("Etapa 1 finalizada. Instrucciones de la siguiete etapa:\n")
+print(inst2)
+
+#---Etapa2
+mensajeInicio(2)
+codigoFase2=(inst2.split())[0]
+inst3=etapa2(int(codigoFase2))
+print("Etapa 2 finalizada. Instrucciones de la siguiete etapa:\n")
+print(inst3)
+
+
+#---Etapa3
+mensajeInicio(3)
+codigoFase3=(inst3.split())[0]
+inst4=etapa3(codigoFase3)
+print("Etapa 3 finalizada. Instrucciones de la siguiete etapa:\n")
+print(inst4)
+
+
+#---Etapa4
+mensajeInicio(4)
+codigoFase4=(inst4.splitlines())[5] #Las 4 primeras líneas son cabeceras del HTTP
+inst5=etapa4(codigoFase4)
+print("Etapa 4 finalizada. Instrucciones de la siguiete etapa:\n")
+print(inst5)
+
+
+#---Etapa5
+mensajeInicio(5)
+codigoFase5=(inst5.split())[0]
+etapa5(codigoFase5)
+print("Etapa 5 finalizada. Ginkana completada!!!")
+os._exit(0)
+
